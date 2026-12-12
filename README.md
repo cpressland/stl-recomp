@@ -286,32 +286,36 @@ git clone https://github.com/cpressland/pcrecomp ../pcrecomp
 git -C ../pcrecomp checkout "$(sed -n 's/^ref=//p' app/pcrecomp.lock)"
 ```
 
-`stl` is the fork's `tpw` branch (tpw-recomp's: upstream `main` with what
-is still in review there, each its own PR: Metal, the frame pacer, the
-relative DirectInput mouse, the wheel, the hand-over, the extended-key bit
-and the rest) and this game's own, one commit each on top:
+`stl` is upstream `main` (sp00nznet/pcrecomp, at #267 as of v0.7.5, which
+already has Metal, the frame pacer, the relative DirectInput mouse, the wheel,
+the hand-over, the extended-key bit and DirectSound 3D) with this game's own
+changes, one commit each on top:
 
-| Commit (branch) | What | Needed? |
+| Commit | What | Needed? |
 |---|---|---|
+| Vulkan (3 commits) | Direct3D on the GPU through Vulkan, for Linux | **Yes**, on Linux: the renderer |
 | `win32hle-eh32` | guest C++ exceptions on win32hle | **Yes**: the engine and its runtime throw |
-| `lift-eh32-eh-prolog` | landing pads for frames opened through `__EH_prolog` | **Yes**: msvcp71's catches |
-| `win32hle-dinput8` | DirectInput 8 | **Yes**: the game's mouse and keyboard |
+| `lift-eh32-eh-prolog` | landing pads for frames opened through `__EH_prolog`, ported into upstream's rewritten `eh32.py` | **Yes**: msvcp71's catches |
+| `win32hle-dinput8` | DirectInput 8's devices, on top of upstream's `DirectInput8Create` (GTA2's) | **Yes**: the game's mouse and keyboard |
 | `win32hle-dx9-system-dlls` | `d3d9`, `dinput8` and XInput load as system DLLs | **Yes**: the game loads `d3d9.dll` at run time |
-| `win32hle-dsound3d` | DirectSound 3D | **Yes**: the game places every sound |
 | `win32hle-warp-picture-size` | SetCursorPos puts the pointer by the picture's size | **Yes**: the power distribution wheel (E) centres the cursor |
 | `disasm32-decode-cache` | disasm32 decodes each address once (its JSON CLI) | No, but the first build's analysis takes 21 minutes without it, 4 with |
 | `win32hle-dinput-relative-shared` | a host can give a non-exclusive DirectInput mouse movement alone (`hle_dinput_relative_shared`) | **Yes**: the camera turns past the window's edge |
 | `win32hle-screen-flip` | `hle_screen_flip`: a host renderer's frame shown and paced as a DirectDraw flip | **Yes**: the frame rate is held near 60 (`HLE_MAX_FPS`) |
-| `win32hle-dinput-pad` | a game controller in DirectInput, as Windows shows an Xbox 360 pad (`hle_input_pad`) | **Yes**: the game's own controller support |
+| `win32hle-dinput-pad` | a game controller in DirectInput, as Windows shows an Xbox 360 pad (`hle_input_pad`), beside upstream's axis-mode fix | **Yes**: the game's own controller support |
+| `win32hle-vulkan-upload-pool` | texture uploads staged in pooled chunks | **Yes**, on Linux: loading stalls without it |
 
-To make a new lock (after one of these changes, or when `tpw` moves),
-cherry-pick these commits onto the fork's `tpw` in that order, push the
-result as `stl`, and put its commit in `app/pcrecomp.lock`. They conflict
-in three places, each kept both ways: `runtime/win32hle/README.md` (both
-rows), `dinput.c`'s device fields (`exclusive` and `v8`), and `screen.c`'s
-`warp()` (the picture's size, and no warp while relative). When one is
-merged upstream, drop it from this table. (`stl-lock`, the branch before
-this one, stays for the releases up to v0.4.1, whose lock names it.)
+Upstream's own DirectSound 3D (from its Operation Flashpoint work) replaced
+this game's from v0.7.5.
+
+To make a new lock (when upstream `main` moves), start a branch from it and
+cherry-pick these commits in order; a pick that comes up empty is already
+upstream. Keep upstream's `CHANGELOG.md` where they conflict, and both rows of
+`runtime/win32hle/README.md`. Push the result as `stl` and put its commit in
+`app/pcrecomp.lock`. When one is merged upstream, drop it from this table.
+(`stl-lock`, the branch before this one, stays for the releases up to v0.4.1,
+whose lock names it; releases v0.4.2 to v0.7.4 name commits of the old `stl`,
+kept as the branch `stl-v0.7.4`.)
 
 ## License
 
