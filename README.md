@@ -313,6 +313,24 @@ upstream. Keep upstream's `CHANGELOG.md` where they conflict, and both rows of
 whose lock names it; releases v0.4.2 to v0.7.4 name commits of the old `stl`,
 kept as the branch `stl-v0.7.4`, and v0.7.5's is the branch `stl-v0.7.5`.)
 
+## Tests
+
+Two need no game files, and CI runs them on each pull request
+(`.github/workflows/ci.yml`):
+
+```
+.venv/bin/python -I tools/test/test_tools.py       # the tools, on made-up inputs (fixtures.py)
+PCRECOMP=../pcrecomp tools/test/host_build.sh      # the host, on a stand-in for the lifted code
+```
+
+`host_build.sh` is the real CMake build with no lifted functions: it shows
+that the host and `app/pcrecomp.lock`'s pcrecomp compile, link and start
+together, so run it when the lock moves.
+
+On a Mac, `tools/dxso/build.sh && work/dxso_test` draws hand-made shaders on
+the GPU and checks the numbers; CI runs that too. `tools/test/smoke.sh`
+needs the game (Playing it, above).
+
 ## License
 
 MIT for this repository's own code. Star Trek: Legacy is © CBS Studios and
