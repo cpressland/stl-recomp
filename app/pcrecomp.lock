@@ -1,5 +1,5 @@
-# The pcrecomp this project builds with: upstream main with the pending
-# merges (README, "pcrecomp: pending merges"), as one commit on the fork's
-# stl branch. A release (and anyone building) checks this out.
-repository=cpressland/pcrecomp
-ref=f03c64152b5843b2be73a8058de1032fd8e6b2dd
+# The pcrecomp this project builds with: plain upstream main of 2026-12-23,
+# which now has all this game needs (its last six changes were #329-#333 and
+# #338). A release (and anyone building) checks this out.
+repository=sp00nznet/pcrecomp
+ref=d549b49a1e1d51fc4d8bd835fcde5c45aa4faabe

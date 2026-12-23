@@ -274,44 +274,23 @@ A tag also runs `.github/workflows/flatpak.yml`: x86-64 and arm64 builds,
 attached to the `flatpak` release, which cpressland/flatpak signs and
 publishes at flatpak.cpressland.io once its `apps.json` lists the app.
 
-## pcrecomp: pending merges
+## pcrecomp
 
-This builds against one branch of [cpressland/pcrecomp](https://github.com/cpressland/pcrecomp),
-`stl`, at the commit `app/pcrecomp.lock` pins. Clone it beside this
-repository at that commit (or pass `--pcrecomp DIR` to install.py, and
-`-DPCRECOMP=DIR` to CMake, where it is elsewhere):
+This builds against upstream [pcrecomp](https://github.com/sp00nznet/pcrecomp),
+at the commit `app/pcrecomp.lock` pins. Clone it beside this repository at
+that commit (or pass `--pcrecomp DIR` to install.py, and `-DPCRECOMP=DIR` to
+CMake, where it is elsewhere):
 
 ```
-git clone https://github.com/cpressland/pcrecomp ../pcrecomp
+git clone https://github.com/sp00nznet/pcrecomp ../pcrecomp
 git -C ../pcrecomp checkout "$(sed -n 's/^ref=//p' app/pcrecomp.lock)"
 ```
 
-`stl` is upstream `main` (sp00nznet/pcrecomp, at #324 as of v0.7.6, which
-already has Metal, Vulkan, the frame pacer, `hle_screen_flip`, the relative
-DirectInput mouse, the wheel, the hand-over, the extended-key bit, DirectInput
-8, guest C++ exceptions and DirectSound 3D) with this game's own changes, one
-commit each on top:
-
-| Commit | What | Needed? |
-|---|---|---|
-| `win32hle-warp-picture-size` | SetCursorPos puts the pointer by the picture's size | **Yes**: the power distribution wheel (E) centres the cursor |
-| `disasm32-decode-cache` | disasm32 decodes each address once (its JSON CLI) | No, but the first build's analysis takes 21 minutes without it, 4 with |
-| `win32hle-dinput-relative-shared` | a host can give a non-exclusive DirectInput mouse movement alone (`hle_dinput_relative_shared`) | **Yes**: the camera turns past the window's edge |
-| `win32hle-dinput-pad` | a game controller in DirectInput, as Windows shows an Xbox 360 pad (`hle_input_pad`) | **Yes**: the game's own controller support |
-| `lift-eh32-eh-prolog` | landing pads for frames opened through another module's `__EH_prolog` (`call [iat]`; upstream's #268 tells one in the same image) | **Yes**: msvcp71's catches |
-| `win32hle-dx9-system-dlls` | XInput loads as a system DLL (`d3d9` and `dinput8` are upstream's, #278) | **Yes**: the game's controller support |
-
-Upstream's own DirectSound 3D (from its Operation Flashpoint work) replaced
-this game's from v0.7.5.
-
-To make a new lock (when upstream `main` moves), start a branch from it and
-cherry-pick these commits in order; a pick that comes up empty is already
-upstream. Keep upstream's `CHANGELOG.md` where they conflict, and both rows of
-`runtime/win32hle/README.md`. Push the result as `stl` and put its commit in
-`app/pcrecomp.lock`. When one is merged upstream, drop it from this table.
-(`stl-lock`, the branch before this one, stays for the releases up to v0.4.1,
-whose lock names it; releases v0.4.2 to v0.7.4 name commits of the old `stl`,
-kept as the branch `stl-v0.7.4`, and v0.7.5's is the branch `stl-v0.7.5`.)
+Until v0.7.6 this game's own changes sat on top of it, on
+[cpressland/pcrecomp](https://github.com/cpressland/pcrecomp)'s branch `stl`;
+all are upstream now. The fork's branches stay for the releases whose lock
+names them: `stl-lock` (up to v0.4.1), `stl-v0.7.4` (v0.4.2 to v0.7.4),
+`stl-v0.7.5` and `stl` (v0.7.6).
 
 ## Tests
 
@@ -330,6 +309,18 @@ together, so run it when the lock moves.
 On a Mac, `tools/dxso/build.sh && work/dxso_test` draws hand-made shaders on
 the GPU and checks the numbers; CI runs that too. `tools/test/smoke.sh`
 needs the game (Playing it, above).
+
+Before a tag, on a computer with the game, one command builds this checkout
+with the locked pcrecomp in `work/release-check` and tests it all: the two
+above, then it runs the smoke test and, on a Mac, the shader test:
+
+```
+tools/test/release_check.sh --iso ISO --patch PATCH    # then: again
+```
+
+Each Monday `.github/workflows/pcrecomp-next.yml` runs the checks that need no
+game on upstream pcrecomp's newest `main` (`tools/test/pcrecomp_next.sh`), so
+a change there that does not fit shows before the lock moves.
 
 ## License
 
