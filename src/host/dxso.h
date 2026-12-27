@@ -67,8 +67,8 @@ typedef struct {
     float alpha_ref;           /* 0..1 */
     uint32_t alpha_func;       /* D3DCMP_*; 8 (ALWAYS) or 0: no test */
     float fog_color[4];
-    uint32_t fog_enable;       /* vertex fog: oFog blends towards fog_color */
-    uint32_t pad[3];
+    uint32_t fog_enable;       /* 0 off, 1 vertex, 2..4 table EXP/EXP2/LINEAR */
+    float fog[3];             /* start, end, density (Metal) */
 } dxso_params;
 
 /* 0, with out filled; else -1, and out->error says why. */

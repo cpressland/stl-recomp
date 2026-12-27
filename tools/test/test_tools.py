@@ -10,6 +10,10 @@ import struct
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pefile
 
@@ -25,6 +29,7 @@ import fixtures  # noqa: E402
 import install  # noqa: E402
 import iso  # noqa: E402
 import isstream  # noqa: E402
+import languages  # noqa: E402
 import lzx  # noqa: E402
 import modules  # noqa: E402
 import msi  # noqa: E402
@@ -375,6 +380,86 @@ class Sync(unittest.TestCase):
             self.write(p, b'abc')
             self.assertEqual(install.md5(p, seen.append), '900150983cd24fb0d6963f7d28e17f72')
             self.assertEqual(seen, [1.0])
+
+
+class Languages(unittest.TestCase):
+    def test_tables_and_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / 'ui').mkdir()
+            settings = game / 'ui/gameSettings.xml'
+            settings.write_text("""
+                <Root><StandardButton name="Previous"><Properties><Navigation>
+                    <up>YAxisInversionSetting</up></Navigation></Properties></StandardButton>
+                <Children>
+                  <StandardContainer name="TutorialSelectionCont">
+                    <Properties><Region y="350"/></Properties>
+                    <Children>
+                      <StandardPureText><Properties label="GAME_SETUP_TUT_TEXT"/></StandardPureText>
+                      <StandardScrollList name="TutorialSelection" template="ScrollListTemplate">
+                        <Properties><Navigation><up/><down/></Navigation></Properties>
+                        <Children><StandardPureText name="TutorialOn"/></Children>
+                      </StandardScrollList>
+                    </Children>
+                  </StandardContainer>
+                  <StandardScrollList name="YAxisInversionSetting"><Properties>
+                    <Navigation><down>Previous</down></Navigation></Properties></StandardScrollList>
+                </Children></Root>""")
+            source = settings.read_bytes()
+            original = b'<Root><Entry id="GUI_MAIN_CREDITS">CREDITS</Entry><Entry id="MOD">Custom</Entry></Root>'
+            for table in languages.TABLES:
+                (game / (table+'_EN.xml')).write_bytes(original)
+            languages.generate(game)
+            languages.generate(game)
+            for table in languages.TABLES:
+                self.assertEqual((game / (table+'_EN.xml')).read_bytes(), original)
+                entries = ET.parse(game / (table+'_FR.xml')).getroot()
+                self.assertEqual([x.text for x in entries], ['CRÉDITS', 'Custom'])
+            self.assertEqual(settings.read_bytes(), source)
+            for (active, selected), name in languages.MENUS.items():
+                codes = ('EN', 'FR') if selected == 'en' else ('FR', 'EN')
+                root = ET.parse(game / name)
+                tutorial = root.find(".//StandardScrollList[@name='TutorialSelection']")
+                self.assertIsNotNone(tutorial.find("Children/StandardPureText[@name='TutorialOn']"))
+                selector = root.find(".//StandardScrollList[@name='LanguageSelection']")
+                self.assertEqual(selector.get('template'), tutorial.get('template'))
+                self.assertEqual(selector.find('Properties').get('wrap'), 'false')
+                title = root.find(".//StandardPureText[@name='LanguageTitle']/Properties")
+                self.assertEqual(title.get('label'), 'Langue' if active == 'fr' else 'Language')
+                self.assertEqual(selector.find('Properties/Navigation/up').text, 'YAxisInversionSetting')
+                self.assertEqual(selector.find('Properties/Navigation/down').text, 'Previous')
+                items = selector.find('Children')
+                self.assertEqual(len(items), 2)
+                for i, code in enumerate(codes):
+                    action = items[i].find('Events/DoAction')
+                    self.assertIsNotNone(action.find('STL_LANGUAGE_'+code))
+                    self.assertEqual(bool(action.find('UI_SEND/UI_SET_TEXT').get('val')), code.lower() != active)
+
+    def test_era_name(self):
+        catalog = json.loads(languages.CATALOG.read_text(encoding='utf8'))
+        self.assertEqual(catalog['TNG'], 'The Next Generation')
+
+    def test_bad_format_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / (languages.TABLES[0]+'_EN.xml')).write_text(
+                '<Root><Entry id="GUI_MAIN_CREDITS">CREDITS %s</Entry></Root>')
+            with self.assertRaisesRegex(ValueError, 'GUI_MAIN_CREDITS'):
+                languages.generate(game)
+
+
+class DiscChecks(unittest.TestCase):
+    def test_local_disc_variants_and_patch(self):
+        target = SimpleNamespace(a=SimpleNamespace(iso=__file__, patch=__file__))
+        for disc in (install.ISO_MD5, install.ISO_EN_MD5, '0'*32):
+            for update in (install.PATCH_MD5, install.ISO_EN_MD5):
+                with self.subTest(disc=disc, update=update), patch.object(install, 'say'), \
+                        patch.object(install, 'md5', side_effect=[disc, update]):
+                    if disc == '0'*32 or update != install.PATCH_MD5:
+                        with self.assertRaises(install.Failed):
+                            install.Install.need_inputs(target)
+                    else:
+                        install.Install.need_inputs(target)
 
 
 class InstallFiles(unittest.TestCase):

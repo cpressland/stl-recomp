@@ -67,7 +67,7 @@ FF="$OUT/ffmpeg-build"
 rm -rf "$FF" && mkdir -p "$FF"
 tar -xJf "$CACHE/ffmpeg-7.1.1.tar.xz" -C "$FF"
 ( cd "$FF/ffmpeg-7.1.1" &&
-  ./configure --prefix="$PWD/../out" --arch=arm64 --target-os=darwin --extra-cflags=-mmacosx-version-min=26.0 \
+  ./configure --prefix="$PWD/../out" --arch=arm64 --target-os=darwin --extra-cflags=-mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET:-26.0} \
     --enable-static --disable-shared --disable-programs --disable-doc --disable-network --disable-autodetect \
     --disable-everything --disable-avdevice --disable-avfilter --disable-swscale --disable-postproc \
     --enable-demuxer=bink --enable-decoder=bink,binkaudio_rdft,binkaudio_dct >/dev/null &&

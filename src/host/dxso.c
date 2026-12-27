@@ -613,11 +613,30 @@ static size_t instruction(tr *t, size_t at) {
 static void head(tr *t, sb *o) {
     sb_add(o, "#include <metal_stdlib>\nusing namespace metal;\n\n");
     sb_add(o, "struct dxso_params { float2 half_pixel; float alpha_ref; uint alpha_func; float4 fog_color; "
-              "uint fog_enable; uint pad0, pad1, pad2; };\n");
+              "uint fog_enable; float start, end, density; };\n");
     sb_add(o, "struct dxso_varyings {\n    float4 pos [[position]];\n    float4 d0 [[user(d0)]];\n    float4 d1 [[user(d1)]];\n");
     for (int i = 0; i < 8; i++) sb_add(o, "    float4 t%d [[user(t%d)]];\n", i, i);
     sb_add(o, "    float fog [[user(fog)]];\n};\n\n");
     (void)t;
+}
+
+static void metal_finish(sb *o) {
+    sb_add(o, "    switch (P.alpha_func) {                        /* the alpha test (D3DCMP_*) */\n"
+              "    case 1: discard_fragment(); break;\n"
+              "    case 2: if (!(col.a <  P.alpha_ref)) discard_fragment(); break;\n"
+              "    case 3: if (!(col.a == P.alpha_ref)) discard_fragment(); break;\n"
+              "    case 4: if (!(col.a <= P.alpha_ref)) discard_fragment(); break;\n"
+              "    case 5: if (!(col.a >  P.alpha_ref)) discard_fragment(); break;\n"
+              "    case 6: if (!(col.a != P.alpha_ref)) discard_fragment(); break;\n"
+              "    case 7: if (!(col.a >= P.alpha_ref)) discard_fragment(); break;\n"
+              "    default: break;\n    }\n");
+    sb_add(o, "    if (P.fog_enable) {\n"
+              "        float f = in.fog, z = in.pos.z, x = P.density * z;\n"
+              "        if (P.fog_enable == 2) f = exp(-x);\n"
+              "        if (P.fog_enable == 3) f = exp(-x*x);\n"
+              "        if (P.fog_enable == 4) f = P.end == P.start ? float(z <= P.end) : (P.end-z)/(P.end-P.start);\n"
+              "        col.rgb = mix(P.fog_color.rgb, col.rgb, saturate(f));\n"
+              "    }\n");
 }
 
 static void sampler_args(tr *t, sb *o) {
@@ -695,16 +714,7 @@ static int pixel(tr *t, sb *o) {
     sb_add(o, "%s", t->body.p ? t->body.p : "");
     if (sm1) sb_add(o, "    o_c[0] = r[0];                                 /* ps_1_x: r0 is the colour */\n");
     sb_add(o, "    float4 col = o_c[0];\n");
-    sb_add(o, "    switch (P.alpha_func) {                        /* the alpha test (D3DCMP_*) */\n"
-              "    case 1: discard_fragment(); break;\n"
-              "    case 2: if (!(col.a <  P.alpha_ref)) discard_fragment(); break;\n"
-              "    case 3: if (!(col.a == P.alpha_ref)) discard_fragment(); break;\n"
-              "    case 4: if (!(col.a <= P.alpha_ref)) discard_fragment(); break;\n"
-              "    case 5: if (!(col.a >  P.alpha_ref)) discard_fragment(); break;\n"
-              "    case 6: if (!(col.a != P.alpha_ref)) discard_fragment(); break;\n"
-              "    case 7: if (!(col.a >= P.alpha_ref)) discard_fragment(); break;\n"
-              "    default: break;\n    }\n");
-    sb_add(o, "    if (P.fog_enable) col.rgb = mix(P.fog_color.rgb, col.rgb, saturate(in.fog));\n");
+    metal_finish(o);
     sb_add(o, "    dxso_out out;\n    out.c0 = col;\n");
     for (int i = 1; i < ncol; i++) sb_add(o, "    out.c%d = o_c[%d];\n", i, i);
     if (t->uses_depth_out) sb_add(o, "    out.depth = o_depth;\n");
@@ -888,3 +898,5 @@ void dxso_free(dxso_shader *s) {
     free(s->text);
     s->text = NULL;
 }
+
+#include "fixed_msl.inc"

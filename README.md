@@ -14,8 +14,10 @@ Windows and no installer; the game and the three Microsoft DLLs it brings
 are lifted to C; and the native host runs it on Direct3D 9 implemented on
 Metal, with the game's shaders translated to Metal's: the main menu, and
 the first campaign mission's ship, planets, nebula and HUD, draw. The movies
-play (Bink, through ffmpeg). Not yet: fixed-function drawing, Doppler and sound cones, and a
-lot of play-testing.
+play (Bink, through ffmpeg). On Metal, missing vertex and pixel shaders use fixed-function stages, including
+lighting and texture blending. Table fog and sRGB texture and target views
+are supported. Vulkan still skips fixed-function draws. Doppler, sound cones
+and broader gameplay tests remain open.
 
 ## What you need
 
@@ -23,7 +25,8 @@ Nothing from the game is in this repository, and nothing generated from it.
 You supply two files:
 
 1. **The disc image**, `star_trek_legacy.iso` (2.2 GB,
-   MD5 `30c793de689aa708e658af4473237054`).
+   MD5 `30c793de689aa708e658af4473237054`). Local installs also accept the English
+   DVD of 2,381,676,544 bytes (MD5 `884a7a24160cc34d99f1e8bb01732dc2`).
 2. **The 1.2 patch**, `star_trek_legacy_1_2_patch.exe` (5.3 MB,
    MD5 `d48cc0e5aeac1bc51df3d11ac59c22bb`).
 
@@ -97,6 +100,24 @@ Guest C++ exceptions are caught by the guest's own catch blocks: msvcr71's
 every function with a catch gets a landing pad (`tools/lift/eh32.py`),
 including the ones msvcp71 opens through `__EH_prolog`.
 
+### Local build on Apple Silicon with macOS 15
+
+With the pinned pcrecomp checkout beside this repository, run from the
+repository root. Set `ISO` and `PATCH` to the paths of the two files above.
+This builds the native executable independently of the macOS 26 app.
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=15.0
+OUT=build-local app/toolchain.sh
+T="$PWD/build-local/toolchain"
+"$T/python/bin/python3" -I tools/install/install.py --dest "$PWD/work/local" \
+  --iso "$ISO" --patch "$PATCH" --sdl-frameworks "$T/Frameworks" --ffmpeg "$T/ffmpeg"
+```
+
+Open `Play.command` in Finder. Subsequent builds can reuse the same tools
+and omit `--iso` and `--patch` once the game data has been installed.
+Keep `work/local` to preserve settings and saves.
+
 ## Playing it
 
 `tools/install/install.py` (below) ends with the compiled game in
@@ -105,6 +126,32 @@ including the ones msvcp71 opens through `__EH_prolog`.
 ```
 DIR/build/host/stl --game DIR/game --run --windowed      # or full screen without --windowed
 ```
+
+### Text language
+
+Open **Options → Game/Controls → Language** (**Options → Jeu et commandes → Langue**
+in French). Use the left and right arrows to switch between **Français** and **English**.
+Restart the game to load the selected language. Your choice is saved in
+`User/language.txt` alongside the game settings. The command-line flag
+`--language fr` or `--language en` overrides that choice for one run.
+
+The installer builds separate menus and French XML tables from the local
+English files and `tools/install/fr.json`. The French catalog covers menus,
+campaign objectives and tutorial text. Voices and movies retain their original
+audio. After editing the catalog, run
+`python3 tools/install/languages.py DIR/game` to refresh the files.
+
+### Campaign saves
+
+During a campaign mission, open the pause menu and choose **Save**.
+Use **Campaign → Load Game** to select a manual save, including after a
+restart. **Continue** uses the separate campaign autosave. The game decides
+when a mission can be saved.
+
+Back up the whole `User/My Documents/STLSave` folder while the game is
+closed. Manual saves use `IG_*.sav`. The local launcher keeps this folder
+under `work/local`. With `STL_USER`, the profile path is resolved from the
+launch directory before the host enters the game directory.
 
 ### Controls
 
@@ -308,7 +355,9 @@ together, so run it when the lock moves.
 
 On a Mac, `tools/dxso/build.sh && work/dxso_test` draws hand-made shaders on
 the GPU and checks the numbers; CI runs that too. `tools/test/smoke.sh`
-needs the game (Playing it, above).
+needs the game (Playing it, above). With an installed copy,
+`tools/test/saves.sh DIR/build/host/stl DIR/game` exercises a save and reload
+in two processes with a separate profile under `work/`.
 
 Before a tag, on a computer with the game, one command builds this checkout
 with the locked pcrecomp in `work/release-check` and tests it all: the two

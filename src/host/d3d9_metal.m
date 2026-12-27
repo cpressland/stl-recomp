@@ -16,8 +16,7 @@
  * ring, a buffer per frame in flight.
  *
  * Shaders are dxso.c's translations, compiled once each (a ps_1_x once for
- * each kind of texture it is used with). Draws with no vertex or pixel
- * shader (fixed function) are counted and skipped, for now.
+ * each kind of texture it is used with). A missing stage uses fixed_msl.inc.
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -31,6 +30,8 @@
 #include <stdatomic.h>
 
 #include "d3d9_int.h"
+#include "fixed.h"
+#include "metal_state.h"
 
 /* Each frame's ring of dynamic data: 64 MB (STL_RING_MB for a test). */
 static uint32_t ring_size(void) {
@@ -47,7 +48,7 @@ static uint32_t ring_size(void) {
     id<MTLCommandQueue> queue;
     id<MTLCommandBuffer> cmd;
     id<MTLRenderCommandEncoder> enc;
-    uint32_t pass_rt[4], pass_ds;              /* the surfaces the open pass renders to */
+    uint32_t pass_rt[4], pass_ds, pass_srgb, pass_format[4];              /* the surfaces the open pass renders to */
     int pass_w, pass_h;
     id<MTLBuffer> ring[FRAMES];
     uint32_t ring_used;
@@ -62,12 +63,13 @@ static uint32_t ring_size(void) {
     NSMutableDictionary<NSData *, id<MTLSamplerState>> *samplers;
     NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *blits;
     NSMutableDictionary<NSData *, id<MTLRenderPipelineState>> *clears;
+    NSMutableDictionary<NSNumber *, id<MTLFunction>> *fixed;
     id<MTLLibrary> blit_lib;
     id<MTLBuffer> zeros;
     /* pending clear, for the next pass */
     uint32_t clear_flags, clear_color, clear_stencil;
     float clear_z;
-    uint64_t skipped_ff, skipped_shader, draws;
+    uint64_t fixed_draws, skipped_shader, draws;
 }
 @end
 @implementation STLGpu
@@ -319,6 +321,7 @@ void gpu_device(dev_t_ *d) {
         G->queue = [G->dev newCommandQueue];
         for (int i = 0; i < FRAMES; i++) G->ring[i] = [G->dev newBufferWithLength:RING_SIZE options:MTLResourceStorageModeShared];
         G->inflight = dispatch_semaphore_create(FRAMES - 1);
+        G->fixed = [NSMutableDictionary new];
         G->pipelines = [NSMutableDictionary new];
         G->depths = [NSMutableDictionary new];
         G->samplers = [NSMutableDictionary new];
@@ -350,7 +353,7 @@ static MTLClearColor argb(uint32_t c) {
 
 /* The open pass, for the render targets now set (begun again if they changed). */
 static id<MTLRenderCommandEncoder> pass(dev_t_ *d) {
-    if (G->enc && !memcmp(G->pass_rt, d->rt, sizeof G->pass_rt) && G->pass_ds == d->ds && !G->clear_flags) return G->enc;
+    if (G->enc && !memcmp(G->pass_rt, d->rt, sizeof G->pass_rt) && G->pass_ds == d->ds && G->pass_srgb == d->rs[194] && !G->clear_flags) return G->enc;
     end_encoder();
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     int w = 0, h = 0;
@@ -360,7 +363,8 @@ static id<MTLRenderCommandEncoder> pass(dev_t_ *d) {
         id<MTLTexture> t = texture_of(s);
         if (!t) continue;
         sync_texture(s);
-        rp.colorAttachments[i].texture = t;
+        rp.colorAttachments[i].texture = d->rs[194] ? srgb_view(t) : t;
+        G->pass_format[i] = (uint32_t)rp.colorAttachments[i].texture.pixelFormat;
         rp.colorAttachments[i].level = s->parent ? s->level : 0;
         rp.colorAttachments[i].slice = s->parent ? s->face : 0;
         rp.colorAttachments[i].loadAction = (G->clear_flags & 1) ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -388,6 +392,7 @@ static id<MTLRenderCommandEncoder> pass(dev_t_ *d) {
     G->clear_flags = 0;
     G->enc = [command() renderCommandEncoderWithDescriptor:rp];
     memcpy(G->pass_rt, d->rt, sizeof G->pass_rt), G->pass_ds = d->ds;
+    G->pass_srgb = d->rs[194];
     G->pass_w = w, G->pass_h = h;
     return G->enc;
 }
@@ -398,7 +403,7 @@ static void clear_quads(dev_t_ *d, const int32_t *rects, uint32_t n, uint32_t fl
     id<MTLRenderCommandEncoder> enc = pass(d);
     uint32_t key[8] = { 0 };
     for (int i = 0; i < 4; i++)
-        if (d->rt[i]) { id<MTLTexture> t = texture_of(OBJ(d->rt[i], res_t)); key[i] = t ? (uint32_t)t.pixelFormat : 0; }
+        if (d->rt[i]) key[i] = G->pass_format[i];
     MTLPixelFormat dpf = MTLPixelFormatInvalid;
     if (d->ds) { id<MTLTexture> t = texture_of(OBJ(d->ds, res_t)); if (t && is_depth_pf(t.pixelFormat)) dpf = t.pixelFormat; }
     key[4] = (uint32_t)dpf, key[5] = flags & 1;
@@ -433,6 +438,7 @@ static void clear_quads(dev_t_ *d, const int32_t *rects, uint32_t n, uint32_t fl
     [enc setDepthStencilState:[G->dev newDepthStencilStateWithDescriptor:dd]];
     [enc setStencilReferenceValue:stencil];
     [enc setCullMode:MTLCullModeNone];
+    [enc setDepthBias:0 slopeScale:0 clamp:0];
     [enc setTriangleFillMode:MTLTriangleFillModeFill];
     [enc setViewport:(MTLViewport){ 0, 0, (double)G->pass_w, (double)G->pass_h, 0, 1 }];
     [enc setScissorRect:(MTLScissorRect){ 0, 0, (NSUInteger)G->pass_w, (NSUInteger)G->pass_h }];
@@ -567,6 +573,7 @@ static int fvf_elements(uint32_t fvf, elem_t *e, uint32_t *stride) {
     if (fvf & 0x40) { e[n++] = (elem_t){ 0, off, 4, 0, 10, 0 }; off += 4; }              /* DIFFUSE */
     if (fvf & 0x80) { e[n++] = (elem_t){ 0, off, 4, 0, 10, 1 }; off += 4; }              /* SPECULAR */
     int tex = (int)((fvf >> 8) & 0xF);
+    if (tex > 8) tex = 8;
     for (int i = 0; i < tex; i++) {
         int sz = (int)((fvf >> (16 + 2 * i)) & 3);                                        /* 0: 2, 1: 3, 2: 4, 3: 1 */
         int comps = sz == 0 ? 2 : sz == 1 ? 3 : sz == 2 ? 4 : 1;
@@ -630,7 +637,7 @@ static MTLBlendOperation bop(uint32_t o) {
 
 typedef struct {
     void *vs, *ps;
-    elem_t e[32];
+    elem_t e[64];
     uint32_t ne, strides[16];
     uint32_t vs_usage[16];
     uint32_t color[4], depth, stencil;
@@ -645,10 +652,7 @@ static id<MTLRenderPipelineState> pipeline(dev_t_ *d, id<MTLFunction> vs, id<MTL
     memcpy(k.strides, strides, sizeof k.strides);
     for (int i = 0; i < 16; i++) k.vs_usage[i] = (uint32_t)vsb->info.input_usage[i] << 8 | vsb->info.input_index[i];
     for (int i = 0; i < 4; i++)
-        if (d->rt[i] && G->enc) {
-            id<MTLTexture> t = texture_of(OBJ(d->rt[i], res_t));
-            k.color[i] = t ? (uint32_t)t.pixelFormat : 0;
-        }
+        if (d->rt[i] && G->enc) k.color[i] = G->pass_format[i];
     if (d->ds) {
         id<MTLTexture> t = texture_of(OBJ(d->ds, res_t));
         if (t && is_depth_pf(t.pixelFormat)) {
@@ -831,6 +835,60 @@ static MTLPrimitiveType mprim(uint32_t prim) {
 
 static float rsf(dev_t_ *d, int i) { float f; memcpy(&f, &d->rs[i], 4); return f; }
 
+/* A missing stage may be paired with either a fixed or a translated stage. */
+static id<MTLFunction> fixed_function(int pixel, uint32_t textures) {
+    NSNumber *key = @(((uint64_t)pixel << 32) | textures);
+    id<MTLFunction> fn = G->fixed[key];
+    if (fn) return fn;
+    char *source = dxso_fixed(pixel, textures);
+    NSError *error = nil;
+    id<MTLLibrary> lib = [G->dev newLibraryWithSource:[NSString stringWithUTF8String:source] options:nil error:&error];
+    free(source);
+    fn = [lib newFunctionWithName:@"dxso_main"];
+    if (fn) G->fixed[key] = fn;
+    else fprintf(stderr, "[metal] fixed shader does not compile: %s\n", error.localizedDescription.UTF8String);
+    return fn;
+}
+
+static void fixed_vertices(dev_t_ *d, id<MTLRenderCommandEncoder> enc, float x, float y, float w, float h) {
+    ff_vertex v = { .viewport = {x,y,w,h} };
+    elem_t e[64];
+    int n = elements(d,e);
+    for (int i=0; i<n; i++) {
+        if (e[i].usage == 5 && e[i].index < 8)
+            v.dimensions[e[i].index] = e[i].type < 4 ? e[i].type + 1 : 2;
+        if (e[i].usage == 9) v.transformed = 1;
+        if (e[i].usage == 10 && e[i].index == 0) v.diffuse = 1;
+        if (e[i].usage == 10 && e[i].index == 1) v.specular = 1;
+    }
+    memcpy(v.world, d->transform[256], sizeof v.world);
+    memcpy(v.view, d->transform[2], sizeof v.view);
+    memcpy(v.projection, d->transform[3], sizeof v.projection);
+    memcpy(v.texture, &d->transform[16], sizeof v.texture);
+    for (int i=0; i<8; i++) {
+        v.coords[i] = d->tss[i][11];
+        v.flags[i] = d->tss[i][24];
+    }
+    v.lighting = d->rs[137];
+    v.fog_mode = d->rs[140];
+    v.range_fog = d->rs[48];
+    v.ambient = d->rs[139];
+    v.color_vertex = d->rs[141];
+    v.source[0] = d->rs[145];  /* diffuse, ambient, specular, emissive */
+    v.source[1] = d->rs[147];
+    v.source[2] = d->rs[146];
+    v.source[3] = d->rs[148];
+    memcpy(v.material, d->material, sizeof v.material);
+    memcpy(v.light, d->light, sizeof v.light);
+    memcpy(v.enabled, d->light_on, sizeof v.enabled);
+    [enc setVertexBytes:&v length:sizeof v atIndex:0];
+}
+
+static blob_t fixed_layout = { .info = {
+    .input_usage = {0,10,10,3,5,5,5,5,5,5,5,5,255,255,255,255},
+    .input_index = {0,0,1,0,0,1,2,3,4,5,6,7},
+} };
+
 void gpu_draw(dev_t_ *d, uint32_t prim, uint32_t count, uint32_t start, int indexed, int32_t base_vertex,
               uint32_t min_index, uint32_t num_vertices, uint32_t up_va, uint32_t up_stride,
               uint32_t up_idx_va, uint32_t up_idx_format) {
@@ -839,14 +897,25 @@ void gpu_draw(dev_t_ *d, uint32_t prim, uint32_t count, uint32_t start, int inde
     TRACE("Draw prim %u count %u %s rt %08X vs %08X ps %08X decl %08X fvf %X tex0 %08X up %u z %u/%u blend %u %u/%u cull %u vp %ux%u\n",
           prim, count, indexed ? "indexed" : "", d->rt[0], d->vs, d->ps, d->decl, d->fvf, d->tex[0], up_va != 0,
           d->rs[7], d->rs[14], d->rs[27], d->rs[19], d->rs[20], d->rs[22], d->viewport[2], d->viewport[3]);
-    if (!d->vs || !d->ps) { G->skipped_ff++; return; }     /* fixed function: not yet */
-    id<MTLFunction> vs = shader(d, d->vs, 0), ps = shader(d, d->ps, 1);
+    if (!d->vs || !d->ps) G->fixed_draws++;
+    uint32_t textures = 0, samplers = 0;
+    if (!d->ps) {
+        for (int i=0; i<8 && d->tss[i][1] > 1; i++) {
+            if (!d->tex[i]) continue;
+            res_t *r = OBJ(d->tex[i], res_t);
+            uint32_t kind = is_depth_pf(fmt(r->format).pf) ? 4 : r->kind == R_CUBETEXTURE ? 2 : r->kind == R_VOLUMETEXTURE ? 3 : 1;
+            textures |= kind << (4*i);
+            samplers |= 1u << i;
+        }
+    }
+    id<MTLFunction> vs = d->vs ? shader(d, d->vs, 0) : fixed_function(0,0);
+    id<MTLFunction> ps = d->ps ? shader(d, d->ps, 1) : fixed_function(1,textures);
     if (!vs || !ps) { G->skipped_shader++; return; }
     id<MTLRenderCommandEncoder> enc = pass(d);
     uint32_t strides[16] = { 0 };
     for (int i = 0; i < 16; i++) strides[i] = d->stream[i][2];
     if (up_va) strides[0] = up_stride;
-    blob_t *vsb = OBJ(d->vs, blob_t);
+    blob_t *vsb = d->vs ? OBJ(d->vs, blob_t) : &fixed_layout;
     id<MTLRenderPipelineState> pl = pipeline(d, vs, ps, vsb, strides);
     if (!pl) { G->skipped_shader++; return; }
     [enc setRenderPipelineState:pl];
@@ -858,13 +927,14 @@ void gpu_draw(dev_t_ *d, uint32_t prim, uint32_t count, uint32_t start, int inde
     uint32_t cull = d->rs[22];
     [enc setCullMode:cull == 2 ? MTLCullModeFront : cull == 3 ? MTLCullModeBack : MTLCullModeNone];
     [enc setTriangleFillMode:d->rs[8] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
-    [enc setDepthBias:rsf(d, 195) * 16777216.0f slopeScale:rsf(d, 175) clamp:0];
+    float bias = d->ds && d->rs[7] && prim >= 4 ? rsf(d, 195) : 0;
+    [enc setDepthBias:0 slopeScale:rsf(d, 175) clamp:0];
     /* viewport, scissor: within the pass's target */
     float vx = (float)d->viewport[0], vy = (float)d->viewport[1], vw = (float)d->viewport[2], vh = (float)d->viewport[3];
     float zn, zf;
     memcpy(&zn, &d->viewport[4], 4), memcpy(&zf, &d->viewport[5], 4);
     if (vw <= 0 || vh <= 0) vw = (float)G->pass_w, vh = (float)G->pass_h;
-    [enc setViewport:(MTLViewport){ vx, vy, vw, vh, zn, zf }];
+    [enc setViewport:biased_viewport((MTLViewport){ vx, vy, vw, vh, zn, zf }, bias)];
     MTLScissorRect sc = { 0, 0, (NSUInteger)G->pass_w, (NSUInteger)G->pass_h };
     if (d->rs[174]) {
         int x0 = (int)d->scissor[0], y0 = (int)d->scissor[1], x1 = (int)d->scissor[2], y1 = (int)d->scissor[3];
@@ -879,20 +949,27 @@ void gpu_draw(dev_t_ *d, uint32_t prim, uint32_t count, uint32_t start, int inde
     /* constants and parameters */
     dxso_params P = { { -1.0f / vw, 1.0f / vh }, (d->rs[24] & 255) / 255.0f, d->rs[15] ? d->rs[25] : 0,
                       { ((d->rs[34] >> 16) & 255) / 255.0f, ((d->rs[34] >> 8) & 255) / 255.0f, (d->rs[34] & 255) / 255.0f, 1.0f },
-                      d->rs[28] != 0, { 0 } };
-    [enc setVertexBytes:d->vsc length:sizeof d->vsc atIndex:0];
+                      d->rs[28] ? 1 + d->rs[35] : 0, { rsf(d, 36), rsf(d, 37), rsf(d, 38) } };
+    if (d->vs) [enc setVertexBytes:d->vsc length:sizeof d->vsc atIndex:0];
+    else fixed_vertices(d, enc, vx, vy, vw, vh);
     [enc setVertexBytes:d->vsi length:sizeof d->vsi atIndex:1];
     [enc setVertexBytes:d->vsb length:sizeof d->vsb atIndex:2];
     [enc setVertexBytes:&P length:sizeof P atIndex:3];
-    [enc setFragmentBytes:d->psc length:sizeof d->psc atIndex:0];
+    if (d->ps) {
+        [enc setFragmentBytes:d->psc length:sizeof d->psc atIndex:0];
+        samplers = OBJ(d->ps, blob_t)->info.samplers_used;
+    } else {
+        ff_pixel f = { .factor = d->rs[60], .specular = d->rs[29] };
+        memcpy(f.stage, d->tss, sizeof f.stage);
+        [enc setFragmentBytes:&f length:sizeof f atIndex:0];
+    }
     [enc setFragmentBytes:d->psi length:sizeof d->psi atIndex:1];
     [enc setFragmentBytes:d->psb length:sizeof d->psb atIndex:2];
     [enc setFragmentBytes:&P length:sizeof P atIndex:3];
     [enc setVertexBuffer:G->zeros offset:0 atIndex:7];
     /* textures */
-    blob_t *psb = OBJ(d->ps, blob_t);
     for (int s = 0; s < 16; s++) {
-        if (!((psb->info.samplers_used >> s) & 1)) continue;
+        if (!((samplers >> s) & 1)) continue;
         id<MTLTexture> t = nil;
         int depth = 0;
         if (d->tex[s]) {
@@ -902,7 +979,7 @@ void gpu_draw(dev_t_ *d, uint32_t prim, uint32_t count, uint32_t start, int inde
             depth = t && is_depth_pf(t.pixelFormat);
         }
         if (!t) continue;
-        [enc setFragmentTexture:t atIndex:(NSUInteger)s];
+        [enc setFragmentTexture:(d->samp[s][11] ? srgb_view(t) : t) atIndex:(NSUInteger)s];
         [enc setFragmentSamplerState:sampler_state(d, s, depth) atIndex:(NSUInteger)s];
     }
     /* vertices */
@@ -1053,8 +1130,8 @@ int gpu_shot(dev_t_ *d, const char *path) {
     }
     free(line), free(px);
     fclose(f);
-    fprintf(stderr, "[metal] %llu draws, %llu fixed-function skipped, %llu without a shader\n",
-            (unsigned long long)G->draws, (unsigned long long)G->skipped_ff, (unsigned long long)G->skipped_shader);
+    fprintf(stderr, "[metal] %llu draws, %llu fixed-function, %llu without a shader\n",
+            (unsigned long long)G->draws, (unsigned long long)G->fixed_draws, (unsigned long long)G->skipped_shader);
     return 0;
 }
 

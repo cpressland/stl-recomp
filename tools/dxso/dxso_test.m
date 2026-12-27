@@ -16,6 +16,8 @@
 #include <string.h>
 
 #include "dxso.h"
+#include "fixed.h"
+#include "metal_state.h"
 
 /* ---- an assembler, by the token formats ---- */
 #define VS(a, b) (0xFFFE0000u | (a) << 8 | (b))
@@ -62,6 +64,8 @@ typedef struct {
     float vc[16][4], pc[16][4];
     float want[4];
     int discarded;                           /* want the clear colour */
+    uint32_t fog, lit, screen;
+    float bias;
 } test_t;
 
 #define N(a) (sizeof(a) / 4)
@@ -70,8 +74,9 @@ static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_q;
 
 static id<MTLFunction> fn(const uint32_t *code, size_t n, const char *what) {
-    dxso_shader s;
-    if (dxso_translate(code, n, NULL, &s) != 0) { printf("  %s: not translated: %s\n", what, s.error); return nil; }
+    dxso_shader s = {0};
+    if (!code) s.text = dxso_fixed(!strcmp(what, "pixel"), (uint32_t)n);
+    else if (dxso_translate(code, n, NULL, &s) != 0) { printf("  %s: not translated: %s\n", what, s.error); return nil; }
     NSError *e = nil;
     id<MTLLibrary> lib = [g_dev newLibraryWithSource:[NSString stringWithUTF8String:s.text] options:nil error:&e];
     if (!lib) { printf("  %s: not compiled: %s\n%s\n", what, e.localizedDescription.UTF8String, s.text); dxso_free(&s); return nil; }
@@ -94,6 +99,11 @@ static int run(const test_t *t) {
     MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
     vd.attributes[0].format = MTLVertexFormatFloat4, vd.attributes[0].bufferIndex = 8, vd.attributes[0].offset = 0;
     vd.layouts[8].stride = 16;
+    if (t->lit) vd.layouts[9].stride = 16;
+    if (!t->vs) for (int i=1; i<12; ++i) {
+        vd.attributes[i].format = MTLVertexFormatFloat4;
+        vd.attributes[i].bufferIndex = t->lit && i == 3 ? 9 : 8;
+    }
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = v, pd.fragmentFunction = f, pd.vertexDescriptor = vd;
     pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
@@ -109,15 +119,54 @@ static int run(const test_t *t) {
     rp.colorAttachments[0].clearColor = MTLClearColorMake(42, 42, 42, 42);
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     static const float tri[12] = { -1, -1, 0.5f, 1, 3, -1, 0.5f, 1, -1, 3, 0.5f, 1 };
+    static const float screen[12] = { -0.5f,0.5f,0.5f,1, 1.5f,0.5f,0.5f,1, -0.5f,-1.5f,0.5f,1 };
     float vc[256][4] = { { 0 } }, pc[224][4] = { { 0 } };
     memcpy(vc, t->vc, sizeof t->vc), memcpy(pc, t->pc, sizeof t->pc);
     int ci[16][4] = { { 0 } };
     uint32_t cb[16] = { 0 };
-    dxso_params P = { { 0, 0 }, 0, 0, { 0, 0, 0, 0 }, 0, { 0 } };
+    dxso_params P = { { 0, 0 }, 0, 0, { 0, 0, 0, 0 }, t->fog, { 0, 1, 1 } };
+    if (!t->vs) {
+        ff_vertex fixed = {0};
+        for (int i=0; i<16; i+=5) fixed.world[i] = fixed.view[i] = fixed.projection[i] = 1;
+        fixed.transformed = t->screen;
+        fixed.viewport[2] = fixed.viewport[3] = 1;
+        if (t->lit) {
+            fixed.lighting = fixed.enabled[0] = 1;
+            fixed.light[0][0] = 3;
+            float white[] = {1,1,1,1}, light[] = {0.25,0.5,0.75,1}, direction[] = {0,0,-1};
+            memcpy(fixed.material, white, sizeof white);
+            memcpy(&fixed.light[0][1], light, sizeof light);
+            memcpy(&fixed.light[0][16], direction, sizeof direction);
+        }
+        memcpy(vc, &fixed, sizeof fixed);
+    }
+    if (!t->ps) {
+        ff_pixel fixed = {.stage = {{0,4,0,3,2,0}}, .factor = 0xff00ff00};
+        if (t->ps_n) {
+            fixed.stage[0][1] = 2;
+            fixed.stage[0][2] = fixed.stage[0][5] = 2;
+        }
+        memcpy(pc, &fixed, sizeof fixed);
+    }
     id<MTLCommandBuffer> cmd = [g_q commandBuffer];
     id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
     [enc setRenderPipelineState:ps];
-    [enc setVertexBytes:tri length:sizeof tri atIndex:8];
+    [enc setViewport:biased_viewport((MTLViewport){0,0,1,1,0,1}, t->bias)];
+    [enc setVertexBytes:(t->screen ? screen : tri) length:sizeof tri atIndex:8];
+    if (t->lit) {
+        float normals[12] = {0,0,1,0, 0,0,1,0, 0,0,1,0};
+        [enc setVertexBytes:normals length:sizeof normals atIndex:9];
+    }
+    if (!t->ps && t->ps_n) {
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                       width:1 height:1 mipmapped:NO];
+        desc.storageMode = MTLStorageModeShared;
+        id<MTLTexture> tex = [g_dev newTextureWithDescriptor:desc];
+        uint8_t bytes[] = {255,128,0,128};
+        [tex replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:bytes bytesPerRow:4];
+        [enc setFragmentTexture:srgb_view(tex) atIndex:0];
+        [enc setFragmentSamplerState:[g_dev newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]] atIndex:0];
+    }
     [enc setVertexBytes:vc length:sizeof vc atIndex:0];
     [enc setVertexBytes:ci length:sizeof ci atIndex:1];
     [enc setVertexBytes:cb length:sizeof cb atIndex:2];
@@ -136,7 +185,7 @@ static int run(const test_t *t) {
     float clear[4] = { 42, 42, 42, 42 };
     if (t->discarded) want = clear;
     int ok = 1;
-    for (int i = 0; i < 4; i++) ok &= close_to(got[i], want[i]);
+    for (int i = 0; i < 4; i++) ok &= (!t->ps && t->ps_n) ? fabsf(got[i]-want[i]) < 0.001f : close_to(got[i], want[i]);
     printf("%s %-36s got (%g, %g, %g, %g)", ok ? "ok  " : "FAIL", t->name, got[0], got[1], got[2], got[3]);
     if (!ok) printf(" want (%g, %g, %g, %g)", want[0], want[1], want[2], want[3]);
     printf("\n");
@@ -206,7 +255,21 @@ int main(void) {
             OP(65, 1), D(TEMP, 0, FULL),
             OP(1, 2), D(COLOROUT, 0, FULL), S(CONST, 1, ID, 0), END };
 
+        if (!fn(NULL, 0x4321, "pixel")) return 1;
         test_t tests[] = {
+            { .name="positive depth offset", .want={0,0.375,0,1}, .fog=4, .bias=0.125 },
+            { .name="negative depth offset", .want={0,0.625,0,1}, .fog=4, .bias=-0.125 },
+            { .name="fixed directional lighting", .ps=ps_pass_v0, .ps_n=N(ps_pass_v0), .lit=1, .want={0.25,0.5,0.75,1} },
+            { .name="pre-transformed screen coordinates", .screen=1, .want={0,1,0,1} },
+            { .name="sRGB texture, linear alpha", .ps_n=1, .want={1,0.21586f,0,128.0f/255} },
+            { .name="fixed vertex + fixed pixel", .want={0,1,0,1} },
+            { .name="fixed vertex + programmable pixel", .ps=ps_pass_v0, .ps_n=N(ps_pass_v0), .want={1,1,1,1} },
+            { .name="programmable vertex + fixed pixel", .vs=vs_colour, .vs_n=N(vs_colour),
+              .vc={{1,0.5,1,1}}, .want={0,0.5,0,1} },
+            { .name="linear table fog", .vs=vs_colour, .vs_n=N(vs_colour), .ps=ps_pass_v0, .ps_n=N(ps_pass_v0),
+              .vc={{1,1,1,1}}, .want={0.5,0.5,0.5,1}, .fog=4 },
+            { .name="exponential table fog", .want={0,0.60653066f,0,1}, .fog=2 },
+            { .name="squared exponential table fog", .want={0,0.77880078f,0,1}, .fog=3 },
             { "vs rcp, rsq |x|, rcp 0, log 0", vs_scalar, ps_pass_t0, N(vs_scalar), N(ps_pass_t0),
               { { 2, -4, 0, 8 } }, { { 0 } }, { 0.5f, 0.5f, INFINITY, -FLT_MAX }, 0 },
             { "vs lit", vs_lit, ps_pass_t0, N(vs_lit), N(ps_pass_t0),

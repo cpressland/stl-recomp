@@ -57,12 +57,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'tools', 'disc'))
 
+sys.path.insert(0, HERE)
+import languages  # noqa: E402
+import saves  # noqa: E402
 import cab  # noqa: E402
 import iso  # noqa: E402
 import isstream  # noqa: E402
 import msi  # noqa: E402
 
 ISO_MD5 = '30c793de689aa708e658af4473237054'
+# English DVD variant, accepted for local installations only.
+ISO_EN_MD5 = '884a7a24160cc34d99f1e8bb01732dc2'
 PATCH_MD5 = 'd48cc0e5aeac1bc51df3d11ac59c22bb'
 # Legacy.exe as the 1.2 patch installs it ("43.0.0.0", 9 Feb 2007).
 GAME_MD5 = '853616c05b540bf81afbd6e7b738d2f0'
@@ -271,7 +276,7 @@ class Install:
                              *(os.path.join(gen, n) for n in ('analyse.py', 'data_code_ptrs.py', 'modules.py',
                                                               'rebase.py')))
         lift = tree_hash(os.path.join(tools, 'lift'), os.path.join(REPO, 'run_lift.py'))
-        host = tree_hash(os.path.join(REPO, 'CMakeLists.txt'), os.path.join(REPO, 'src'),
+        host = tree_hash(saves.__file__, languages.__file__, str(languages.CATALOG), os.path.join(REPO, 'CMakeLists.txt'), os.path.join(REPO, 'src'),
                          os.path.join(self.pcrecomp, 'runtime'),
                          *(os.path.join(self.a.sdl_frameworks, f) for f in SDL_FRAMEWORKS if self.a.sdl_frameworks),
                          *((self.a.ffmpeg,) if self.a.ffmpeg else ()))
@@ -284,7 +289,8 @@ class Install:
             self.state.pop('data', None)
         if not os.path.exists(os.path.join(self.gen, 'recomp_dispatch.c')):
             self.state.pop('lift', None)
-        if not os.path.exists(os.path.join(self.host, 'stl')):
+        if not os.path.exists(os.path.join(self.host, 'stl')) or any(
+                not os.path.isfile(os.path.join(self.game, f)) for f in languages.OUTPUTS + saves.OUTPUTS):
             self.state.pop('host', None)
         out = []
         for k in ('data', 'analysis', 'lift', 'host'):
@@ -388,16 +394,18 @@ class Install:
         say('@progress 1')
 
     def need_inputs(self):
-        for what, path, want in (('disc image', self.a.iso, ISO_MD5), ('1.2 patch', self.a.patch, PATCH_MD5)):
+        for what, path, accepted in (('disc image', self.a.iso, (ISO_MD5, ISO_EN_MD5)),
+                                     ('1.2 patch', self.a.patch, (PATCH_MD5,))):
             if not path:
                 raise Failed('the game must be set up from the disc: give --iso and --patch, or --download')
             if not os.path.isfile(path):
                 raise Failed(f'no {what} at {path}')
             say(f'checking the {what}...')
             got = md5(path, lambda f: say(f'@progress {f:.3f}'))
-            if got != want:
+            if got not in accepted:
+                want = ' or '.join(h[:8] + '…' for h in accepted)
                 raise Failed(f'{os.path.basename(path)} is not the {what} this needs: check it is the '
-                             f'right file, downloaded whole (MD5 {got[:8]}…, wanted {want[:8]}…)')
+                             f'right file, downloaded whole (MD5 {got[:8]}…, wanted {want})')
 
     def disc(self):
         """Install from the disc, patch to 1.2: a new game folder, saves carried over."""
@@ -482,6 +490,8 @@ class Install:
         self.run(sys.executable, os.path.join(self.stl_src, 'run_lift.py'), '--work', self.analysis, '--out', self.gen)
 
     def compile(self):
+        languages.generate(self.game)
+        saves.generate(self.game)
         config = [self.stl_src, self.pc_src, self.sdl or 'pkg-config', self.ffmpeg or '', self.cmake]
         if self.state.get('host_config') != config:
             shutil.rmtree(self.host, ignore_errors=True)

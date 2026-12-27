@@ -84,7 +84,12 @@ BIG_FUNCTION_LINES_DEFAULT = 10000
 HOT_FUNCTIONS = {'d3dx9': {0x01107087}}
 
 # Remaster patches: C emitted after one instruction, by module (va -> C).
-PATCHES = {}
+# Legacy 1.2's common UI event dispatcher has just loaded the command atom.
+# Consume only the two extra XML actions, preserving the normal ret 4 ABI.
+PATCHES = {'legacy': {
+    0x004F1FF4: ('{ extern int stl_language_action(uint32_t); '
+                 'if (stl_language_action(edx)) { SET_LO8(eax, 1); esp += 8; RECOMP_REGS_OUT(); return; } }'),
+}}
 
 CPUID_LIFTED = 'CPUID(eax, ebx, ecx, edx);'
 CPUID_HOST = '{ extern void stl_cpuid(void); RECOMP_REGS_OUT(); stl_cpuid(); RECOMP_REGS_IN(); }'

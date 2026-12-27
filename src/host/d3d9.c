@@ -318,6 +318,12 @@ static uint32_t new_surface(uint32_t device, uint32_t w, uint32_t h, uint32_t fm
 /* The state a device starts with, and Reset puts back: D3D9's defaults. */
 static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static void defaults(dev_t_ *d) {
+    memset(d->transform, 0, sizeof d->transform);
+    memset(d->material, 0, sizeof d->material);
+    memset(d->light, 0, sizeof d->light);
+    memset(d->light_on, 0, sizeof d->light_on);
+    for (int i = 0; i < 4; i++) d->material[i] = f2u(1);
+    for (int i = 0; i < 512; i++) d->transform[i][0] = d->transform[i][5] = d->transform[i][10] = d->transform[i][15] = 1;
     memset(d->rs, 0, sizeof d->rs);
     uint32_t *rs = d->rs;
     rs[7] = d->params[9] ? 1 : 0;                       /* ZENABLE: with an automatic depth buffer */
@@ -401,7 +407,6 @@ static void d_CreateDevice(void) {
     d->viewport[2] = d->params[0], d->viewport[3] = d->params[1];
     float one = 1.0f;
     memcpy(&d->viewport[5], &one, 4);
-    for (int i = 0; i < 512; i++) d->transform[i][0] = d->transform[i][5] = d->transform[i][10] = d->transform[i][15] = 1;
     defaults(d);
     gpu_device(d);
     display_mode(d);
@@ -623,6 +628,21 @@ static void v_SetTransform(void) {   /* (state, matrix) */
     uint32_t t = A32(1);
     dev_t_ *d = DEV(A32(0));
     if (t < 512) set(d, d->transform[t], hle_ptr(A32(2)), 64);
+    RET(D3D_OK, 3);
+}
+static void v_MultiplyTransform(void) {
+    count();
+    uint32_t t = A32(1);
+    dev_t_ *d = DEV(A32(0));
+    if (t < 512) {
+        float a[16], product[16] = {0};
+        memcpy(a, hle_ptr(A32(2)), sizeof a);
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+                for (int k = 0; k < 4; k++)
+                    product[i*4+j] += a[i*4+k] * d->transform[t][k*4+j];
+        set(d, d->transform[t], product, sizeof product);
+    }
     RET(D3D_OK, 3);
 }
 static void v_GetTransform(void) {
@@ -1214,7 +1234,7 @@ static void vtables(void) {
         { D "SetRenderTarget", v_SetRenderTarget }, { D "GetRenderTarget", v_GetRenderTarget },
         { D "SetDepthStencilSurface", v_SetDepthStencilSurface }, { D "GetDepthStencilSurface", v_GetDepthStencilSurface },
         { D "BeginScene", ok0 }, { D "EndScene", ok0 }, { D "Clear", v_Clear }, { D "SetTransform", v_SetTransform },
-        { D "GetTransform", v_GetTransform }, { D "MultiplyTransform", ok2 }, { D "SetViewport", v_SetViewport },
+        { D "GetTransform", v_GetTransform }, { D "MultiplyTransform", v_MultiplyTransform }, { D "SetViewport", v_SetViewport },
         { D "GetViewport", v_GetViewport }, { D "SetMaterial", v_SetMaterial }, { D "GetMaterial", v_GetMaterial },
         { D "SetLight", v_SetLight }, { D "GetLight", v_GetLight }, { D "LightEnable", v_LightEnable }, { D "GetLightEnable", v_GetLightEnable },
         { D "SetClipPlane", v_SetClipPlane }, { D "GetClipPlane", v_GetClipPlane }, { D "SetRenderState", v_SetRenderState },
